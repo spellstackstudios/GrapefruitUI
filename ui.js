@@ -1,12 +1,52 @@
 const $=s=>document.querySelector(s), names=['Claude','Grok','Antigravity','GPT · Codex','Gemini','PowerShell']
 const ws=new WebSocket(location.origin.replace('http','ws')+'/'+location.hash.slice(1))
 history.replaceState(null,'','/')
-const tabs=new Map(), add=$('#add'), input=$('input'), target=$('#target')
-let serial=0,current,grid=true
+const tabs=new Map(), add=$('#add'), input=$('#prompt-input'), target=$('#target'), mainEl=$('main')
+let serial=0,current,grid=true,trueFullscreen=false
+const activeJobs=new Map()
+function fitVisible(){
+ requestAnimationFrame(()=>{
+  for(const t of tabs.values())if(!t.box.hidden)try{t.fit.fit()}catch{}
+  tabs.get(current)?.term.focus()
+ })
+}
+function setTrueFullscreen(on){
+ trueFullscreen=!!on
+ document.body.classList.toggle('true-fullscreen',trueFullscreen)
+ $('#fullscreen-btn').classList.toggle('active',trueFullscreen)
+ if(trueFullscreen&&!document.fullscreenElement){
+  document.documentElement.requestFullscreen?.().catch(()=>{})
+ }else if(!trueFullscreen&&document.fullscreenElement){
+  document.exitFullscreen?.().catch(()=>{})
+ }
+ fitVisible()
+}
+document.addEventListener('fullscreenchange',()=>{
+ if(!document.fullscreenElement&&trueFullscreen){
+  trueFullscreen=false
+  document.body.classList.remove('true-fullscreen')
+  $('#fullscreen-btn').classList.remove('active')
+  fitVisible()
+ }
+})
+$('#fullscreen-btn').onclick=()=>setTrueFullscreen(!trueFullscreen)
+$('#fs-exit').onclick=()=>setTrueFullscreen(false)
+window.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&trueFullscreen){e.preventDefault();setTrueFullscreen(false)}
+ if(e.key==='F11'){e.preventDefault();setTrueFullscreen(!trueFullscreen)}
+})
+$('#reset-layout').onclick=()=>{
+ for(const t of tabs.values()){
+  t.box.classList.remove('custom-size')
+  t.box.style.width='';t.box.style.height=''
+ }
+ fitVisible()
+}
 names.forEach(n=>add.add(new Option('＋ '+n)))
 add.onchange=()=>{if(add.selectedIndex)create(add.selectedIndex-1);add.selectedIndex=0}
 function show(id,multi){
  current=id;grid=multi
+ mainEl.classList.toggle('single',!grid)
  $('#grid').classList.toggle('active',grid)
  for(const t of tabs.values()){
   t.box.hidden=!grid&&id!==t.id
@@ -14,21 +54,22 @@ function show(id,multi){
   t.button.classList.toggle('active',id===t.id)
  }
  target.options[0].text=tabs.get(id)?.button.lastChild.textContent||'Selected'
- requestAnimationFrame(()=>{for(const t of tabs.values())if(!t.box.hidden)t.fit.fit();tabs.get(current)?.term.focus()})
+ renderQueue()
+ fitVisible()
 }
 $('#grid').onclick=()=>show(current,true)
 function create(start){
  const id=++serial,box=document.createElement('article'),button=document.createElement('button')
  button.textContent=names[start]+'  ·  '+id
- box.innerHTML='<section><span></span><button title="Copy selection or visible output">Copy</button><button title="Toggle full view">⛶</button><button title="Close terminal">×</button></section><div class=surface></div>'
+ box.innerHTML='<section><span></span><button title="Read latest reply aloud">🔊</button><button title="Copy selection or visible output">Copy</button><button title="True fullscreen this window">⛶</button><button title="Close terminal">×</button></section><div class=surface></div><div class=win-resizer title="Drag to resize window"></div>'
  const label=box.querySelector('span')
  label.textContent='●  '+button.textContent
- $('nav').append(button);$('main').append(box)
+ $('nav').append(button);mainEl.append(box)
  const term=new Terminal({fontSize:14,fontFamily:'Consolas, monospace',scrollback:15000,theme:{background:'#16171b',cursor:'#ff917c'}})
  const fit=new FitAddon.FitAddon()
- term.loadAddon(fit);term.open(box.lastChild)
+ term.loadAddon(fit);term.open(box.querySelector('.surface'))
  const send=m=>{if(ws.readyState===1)ws.send(JSON.stringify({id,...m}))}
- const t={id,box,button,term,fit,send,label}
+ const t={id,box,button,term,fit,send,label,lastActivity:0,lastPrompt:'',wasRunning:false,lastReadHash:''}
  tabs.set(id,t)
  if(start!==5){
   const meters=[button,label].map(parent=>{const el=document.createElement('div');el.className='meter';parent.prepend(el);return el})
@@ -43,35 +84,90 @@ function create(start){
  term.onFocus?.(()=>{if(current!==id)show(id,grid)})
  box.addEventListener('pointerdown',()=>{if(current!==id)show(id,grid)})
  button.onclick=()=>show(id,false)
- const [copy,zoom,close]=box.querySelectorAll('button')
+ const [readBtn,copy,zoom,close]=box.querySelectorAll('section button')
+ readBtn.onclick=e=>{e.stopPropagation();readTabReply(t)}
  copy.onclick=async()=>{
   const b=term.buffer.active
   await navigator.clipboard.writeText(term.getSelection()||Array.from({length:term.rows},(_,i)=>b.getLine(b.viewportY+i)?.translateToString(true)).join('\n'))
   copy.textContent='Copied';setTimeout(()=>copy.textContent='Copy',1200)
  }
- zoom.onclick=()=>show(id,!grid)
+ zoom.onclick=()=>{
+  if(!grid&&current===id&&trueFullscreen){setTrueFullscreen(false);show(id,true)}
+  else{show(id,false);setTrueFullscreen(true)}
+ }
  close.onclick=()=>{
   if(!t.done&&!confirm('End '+button.textContent+' and its running work?'))return
   send({close:true});tabs.delete(id);term.dispose();box.remove();button.remove()
   show(tabs.keys().next().value,grid)
  }
+ const resizer=box.querySelector('.win-resizer')
+ resizer.addEventListener('pointerdown',e=>{
+  if(!grid)return
+  e.preventDefault();e.stopPropagation()
+  const rect=box.getBoundingClientRect()
+  const startX=e.clientX,startY=e.clientY,startW=rect.width,startH=rect.height
+  box.classList.add('custom-size')
+  box.style.width=startW+'px';box.style.height=startH+'px'
+  const onMove=ev=>{
+   box.style.width=Math.max(260,startW+(ev.clientX-startX))+'px'
+   box.style.height=Math.max(200,startH+(ev.clientY-startY))+'px'
+   try{fit.fit()}catch{}
+  }
+  const onUp=()=>{window.removeEventListener('pointermove',onMove);window.removeEventListener('pointerup',onUp);fitVisible()}
+  window.addEventListener('pointermove',onMove)
+  window.addEventListener('pointerup',onUp)
+ })
+ renderQueue()
+}
+const maistroPending=new Map()
+let maistroReq=0
+function maistroCall(payload){
+ return new Promise(resolve=>{
+  if(ws.readyState!==1)return resolve({ok:false,error:'Disconnected from Grapefruit server'})
+  const reqId=++maistroReq
+  maistroPending.set(reqId,resolve)
+  ws.send(JSON.stringify({maistro:{reqId,...payload}}))
+ })
 }
 ws.onmessage=e=>{
  const m=JSON.parse(e.data)
- if(m.cwd){$('small').textContent=m.cwd;[0,1,2,3].forEach(create);show(1,true);return}
+ if(m.models){populateModels(m.models);return}
+ if(m.dictate){handleDictate(m.dictate);return}
+ if(m.autocorrect){handleAutocorrect(m.autocorrect);return}
+ if(m.maistro){
+  const fn=maistroPending.get(m.maistro.reqId)
+  if(fn){maistroPending.delete(m.maistro.reqId);fn(m.maistro)}
+  return
+ }
+ if(m.cwd){$('small').textContent=m.cwd;ws.send(JSON.stringify({listModels:true}));[0,1,2,3].forEach(create);show(1,true);return}
  const t=tabs.get(m.id)
  if(!t)return
- if(m.usage){t.usage=m.usage;paint(t);return} if(m.data)t.term.write(m.data)
- if(m.exit!==undefined){t.done=true;t.label.textContent=t.button.lastChild.textContent+' · exited '+m.exit}
+ if(m.usage){t.usage=m.usage;paint(t);return}
+ if(m.data){
+  t.term.write(m.data)
+  t.lastActivity=Date.now()
+  t.wasRunning=true
+ }
+ if(m.exit!==undefined){t.done=true;t.label.textContent=t.button.lastChild.textContent+' · exited '+m.exit;renderQueue()}
 }
 ws.onclose=()=>{$('small').textContent='Disconnected · run grapefruit again';input.disabled=true}
 window.onresize=()=>show(current,grid)
-$('#submit').onclick=()=>{
+$('#submit').onclick=async()=>{
+ if(!input.value)return
+ if(target.value==='maistro'){
+  const cmd=input.value
+  input.value='';target.selectedIndex=0
+  if(!mDialog.open){await loadMaistro();mDialog.showModal()}
+  mOut.textContent='Running: '+cmd+' …'
+  const res=await maistroCall({action:'run',text:cmd})
+  showMaistroResult(res)
+  return
+ }
  const list=[...tabs.values()].filter(t=>!t.done&&(target.selectedIndex||t.id===current))
- if(!input.value||!list.length)return
+ if(!list.length)return
  if(target.selectedIndex&&!confirm('Send to '+list.map(t=>t.button.lastChild.textContent).join(', ')+'?'))return
- for(const t of list){t.term.paste(input.value);setTimeout(()=>t.send({data:'\r'}),100)}
- input.value='';target.selectedIndex=0
+ for(const t of list){t.lastPrompt=input.value;t.lastActivity=Date.now();t.wasRunning=true;t.term.paste(input.value);setTimeout(()=>t.send({data:'\r'}),100)}
+ input.value='';target.selectedIndex=0;renderQueue()
 }
 input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)$('#submit').click()}
 window.onbeforeunload=e=>{if(ws.readyState===1&&[...tabs.values()].some(t=>!t.done))e.preventDefault()}
@@ -142,7 +238,7 @@ function quota(x){const now=Date.now()
   return x.reset&&min<=0?'refresh due':(x.raw!=null?x.raw+'%':Math.round(x.left)+'% left')+(x.reset?' ↻ '+timer:'')
 }
 
-const dialog=$('dialog')
+const dialog=$('#usage-dialog')
 $('#usage').onclick=()=>{details();dialog.showModal()}
 dialog.querySelector('button').onclick=()=>dialog.close()
 function details(){
@@ -167,3 +263,395 @@ function details(){
 }
 setInterval(()=>{if(dialog.open)details()},2000)
 
+
+const mDialog=$('#maistro-dialog'), mOut=$('#m-out'), mPlugins=$('#m-plugins'), mWindows=$('#m-windows')
+const mPreview=$('#m-preview'), mImgPath=$('#m-img-path'), mSendImg=$('#m-send-img'), mPasteImg=$('#m-paste-img')
+let lastCapturePath=''
+
+function showMaistroResult(res){
+ mOut.textContent=res.ok?(res.reply||JSON.stringify(res,null,2)):('Error: '+(res.error||'Unknown error'))
+ if(res.filename&&res.path){
+  lastCapturePath=res.path
+  mImgPath.textContent=res.path
+  mPreview.src='/maistro-capture/'+encodeURIComponent(res.filename)+'?t='+Date.now()
+  mPreview.hidden=false
+  mSendImg.disabled=false
+  mPasteImg.disabled=false
+ }
+}
+
+async function loadMaistro(){
+ const res=await maistroCall({action:'status'})
+ if(!res.ok){mOut.textContent='Error: '+res.error;return}
+ mPlugins.replaceChildren()
+ for(const p of res.plugins){
+  const card=document.createElement('div')
+  card.className='m-card'
+  const row=document.createElement('div')
+  row.className='m-row'
+  row.style.justifyContent='space-between'
+  const title=document.createElement('strong')
+  title.style.fontSize='14px'
+  title.textContent=p.name
+  const btn=document.createElement('button')
+  btn.textContent=p.enabled?'Enabled · Disable':'Disabled · Enable'
+  if(p.enabled)btn.className='m-on'
+  btn.onclick=async()=>{
+   const r=await maistroCall({action:'toggle',key:p.key,value:!p.enabled})
+   if(r.ok)loadMaistro()
+   else mOut.textContent='Error: '+r.error
+  }
+  row.append(title,btn)
+  const desc=document.createElement('div')
+  desc.style.fontSize='12px'
+  desc.style.color='#abaeb9'
+  desc.textContent=p.description
+  card.append(row,desc)
+  mPlugins.append(card)
+ }
+}
+
+async function refreshWindows(){
+ mOut.textContent='Listing visible windows…'
+ const res=await maistroCall({action:'windows'})
+ if(!res.ok){mOut.textContent='Error: '+res.error;return}
+ mOut.textContent=`Found ${res.windows.length} visible window(s).`
+ mWindows.replaceChildren()
+ for(const title of res.windows){
+  const row=document.createElement('div')
+  row.className='m-win'
+  const span=document.createElement('span')
+  span.textContent=title
+  span.title=title
+  row.append(span)
+  for(const [label,cmd] of [['Focus','focus'],['Min','minimize'],['Max','maximize'],['Restore','restore']]){
+   const b=document.createElement('button')
+   b.textContent=label
+   b.onclick=async()=>{
+    mOut.textContent=`Running ${cmd} ${title}…`
+    showMaistroResult(await maistroCall({action:'run',text:`${cmd} ${title}`}))
+   }
+   row.append(b)
+  }
+  const use=document.createElement('button')
+  use.textContent='Input'
+  use.onclick=()=>{$('#m-win-title').value=title;$('#m-x').focus()}
+  row.append(use)
+  mWindows.append(row)
+ }
+}
+
+$('#maistro-btn').onclick=async()=>{await loadMaistro();mDialog.showModal()}
+$('#m-close').onclick=()=>mDialog.close()
+$('#m-refresh').onclick=loadMaistro
+$('#m-list-win').onclick=refreshWindows
+$('#m-launch').onclick=async()=>{showMaistroResult(await maistroCall({action:'launch'}))}
+$('#m-capture').onclick=async()=>{
+ mOut.textContent='Capturing primary screen…'
+ showMaistroResult(await maistroCall({action:'capture'}))
+}
+mPasteImg.onclick=()=>{
+ const t=tabs.get(current)
+ if(!t||t.done||!lastCapturePath)return
+ t.term.paste(lastCapturePath)
+ mDialog.close()
+ t.term.focus()
+}
+mSendImg.onclick=()=>{
+ const t=tabs.get(current)
+ if(!t||t.done||!lastCapturePath)return
+ t.term.paste(`Inspect this local screenshot: ${lastCapturePath}\nWhat do you see on my screen?`)
+ setTimeout(()=>t.send({data:'\r'}),100)
+ mDialog.close()
+ t.term.focus()
+}
+$('#m-input-run').onclick=async()=>{
+ const title=$('#m-win-title').value.trim(), x=$('#m-x').value.trim(), y=$('#m-y').value.trim(), text=$('#m-text').value
+ if(!title||!x||!y){mOut.textContent='Enter exact window title, X, and Y.';return}
+ const cmd=text?`Input fill ${title} at ${x} ${y} : ${text}`:`Input click ${title} at ${x} ${y}`
+ mOut.textContent='Running: '+cmd+' …'
+ showMaistroResult(await maistroCall({action:'run',text:cmd}))
+}
+
+const dictateBtn=$('#dictate'), fixBtn=$('#autocorrect'), enhanceBtn=$('#enhance'), modelSel=$('#local-model')
+let dictating=false, dictateBase='', fixReq=0
+
+function populateModels(models){
+ const saved=localStorage.getItem('gf_local_model')||modelSel.value||'auto'
+ modelSel.replaceChildren(new Option('Model: Auto','auto'))
+ for(const m of models)modelSel.add(new Option(m.label,m.id))
+ modelSel.add(new Option('↻ Refresh models','__refresh__'))
+ if([...modelSel.options].some(o=>o.value===saved))modelSel.value=saved
+ else modelSel.value='auto'
+}
+modelSel.onchange=()=>{
+ if(modelSel.value==='__refresh__'){
+  modelSel.value=localStorage.getItem('gf_local_model')||'auto'
+  if(ws.readyState===1)ws.send(JSON.stringify({listModels:true}))
+  return
+ }
+ localStorage.setItem('gf_local_model',modelSel.value)
+}
+
+function handleDictate(d){
+ if(d.partial){
+  input.value=(dictateBase?dictateBase+' ':'')+d.partial
+ }
+ if(d.final){
+  input.value=(dictateBase?dictateBase+' ':'')+d.final
+  dictateBase=input.value
+  input.focus()
+ }
+ if(d.error){
+  dictateBtn.title='Dictation error: '+d.error
+  input.placeholder='Dictation error: '+d.error
+ }
+ if(d.done){
+  dictating=false
+  activeJobs.delete('dictate')
+  dictateBtn.textContent='🎤 Dictate'
+  dictateBtn.classList.remove('active')
+  renderQueue()
+ }
+}
+
+dictateBtn.onclick=()=>{
+ if(ws.readyState!==1)return
+ if(dictating){
+  ws.send(JSON.stringify({dictate:'stop'}))
+  return
+ }
+ dictating=true
+ dictateBase=input.value.trim()
+ dictateBtn.textContent='⏹ Listening…'
+ dictateBtn.classList.add('active')
+ activeJobs.set('dictate',{name:'Dictation',detail:'Listening via Maistro mic…'})
+ renderQueue()
+ ws.send(JSON.stringify({dictate:'start'}))
+}
+
+function handleAutocorrect(res){
+ const isEnhance=res.mode==='enhance'
+ const btn=isEnhance?enhanceBtn:fixBtn
+ const idleLabel=isEnhance?'⚡ Enhance':'✨ Fix'
+ btn.disabled=false
+ activeJobs.delete(isEnhance?'enhance':'fix')
+ renderQueue()
+ if(res.ok&&res.text){
+  input.value=res.text
+  input.focus()
+  btn.textContent=isEnhance?'✓ Enhanced':'✓ Fixed'
+  btn.title=(isEnhance?'Enhanced by ':'Corrected by ')+(res.provider||'local model')
+  setTimeout(()=>{btn.textContent=idleLabel},1600)
+ }else{
+  btn.textContent='⚠ No local LLM'
+  btn.title=res.error||'Local model unavailable'
+  setTimeout(()=>{btn.textContent=idleLabel},2800)
+ }
+}
+
+function runLocalTextTool(mode){
+ if(ws.readyState!==1||!input.value.trim())return
+ const isEnhance=mode==='enhance'
+ const btn=isEnhance?enhanceBtn:fixBtn
+ btn.disabled=true
+ btn.textContent=isEnhance?'⏳ Enhancing…':'⏳ Fixing…'
+ const chosenModel=modelSel.value==='__refresh__'?'auto':modelSel.value
+ activeJobs.set(mode,{name:isEnhance?'Enhance Prompt':'Auto-Fix Draft',detail:modelSel.options[modelSel.selectedIndex]?.text||'Auto'})
+ renderQueue()
+ ws.send(JSON.stringify({autocorrect:{reqId:++fixReq,text:input.value,mode,model:chosenModel}}))
+}
+fixBtn.onclick=()=>runLocalTextTool('fix')
+enhanceBtn.onclick=()=>runLocalTextTool('enhance')
+
+// --- Right-side Queue Panel & Resizer ---
+const queuePanel=$('#queue-panel'), queueResizer=$('#queue-resizer'), queueToggle=$('#queue-toggle')
+const qSummary=$('#q-summary'), qAgents=$('#queue-agents'), qJobs=$('#queue-jobs'), qJobsWrap=$('#queue-jobs-wrap')
+
+function setQueueOpen(open){
+ queuePanel.classList.toggle('collapsed',!open)
+ queueResizer.hidden=!open
+ queueToggle.classList.toggle('active',open)
+ fitVisible()
+}
+queueToggle.onclick=()=>setQueueOpen(queuePanel.classList.contains('collapsed'))
+$('#q-close').onclick=()=>setQueueOpen(false)
+
+queueResizer.addEventListener('pointerdown',e=>{
+ e.preventDefault()
+ queueResizer.classList.add('dragging')
+ const startX=e.clientX, startW=queuePanel.getBoundingClientRect().width
+ const onMove=ev=>{
+  const next=Math.min(540,Math.max(190,startW-(ev.clientX-startX)))
+  queuePanel.style.width=next+'px'
+  fitVisible()
+ }
+ const onUp=()=>{
+  queueResizer.classList.remove('dragging')
+  window.removeEventListener('pointermove',onMove)
+  window.removeEventListener('pointerup',onUp)
+ }
+ window.addEventListener('pointermove',onMove)
+ window.addEventListener('pointerup',onUp)
+})
+
+function isTabRunning(t,now){
+ return !t.done&&t.lastActivity&&(now-t.lastActivity)<4000
+}
+
+function lastNonEmptyLine(t){
+ const b=t.term.buffer.active
+ const end=b.baseY+t.term.rows-1
+ for(let i=end;i>=Math.max(0,end-25);i--){
+  const s=b.getLine(i)?.translateToString(true).trim()
+  if(s&&!/^[─━═│┃┌┐└┘├┤┬┴┼\s]+$/.test(s))return s
+ }
+ return ''
+}
+
+function renderQueue(){
+ const now=Date.now()
+ let running=0, idle=0
+ qAgents.replaceChildren()
+ for(const t of tabs.values()){
+  const run=isTabRunning(t,now)
+  if(!t.done){if(run)running++;else idle++}
+  const card=document.createElement('div')
+  card.className='q-card '+(t.done?'exited':run?'running':'idle')+(t.id===current?' selected':'')
+  const name=t.button.lastChild.textContent
+  const badge=t.done?'<span class="q-badge exit">Exited</span>':run?'<span class="q-badge run">● Running</span>':'<span class="q-badge idle">○ Idle</span>'
+  const job=t.lastPrompt?('❯ '+t.lastPrompt):(lastNonEmptyLine(t)||'Waiting for input')
+  const ago=t.lastActivity?Math.max(0,Math.floor((now-t.lastActivity)/1000))+'s ago':'—'
+  card.innerHTML=`<div class=q-row><span class=q-name></span>${badge}</div><div class=q-job></div><div class=q-meta><span></span><span>${ago}</span></div>`
+  card.querySelector('.q-name').textContent=name
+  card.querySelector('.q-job').textContent=job
+  card.querySelector('.q-job').title=job
+  card.querySelector('.q-meta span').textContent=t.model||'Terminal'
+  card.onclick=()=>show(t.id,grid)
+  qAgents.append(card)
+ }
+ qSummary.innerHTML=`<span><i class="q-dot run"></i>${running} running</span><span><i class="q-dot idle"></i>${idle} idle</span>`
+ if(activeJobs.size){
+  qJobsWrap.hidden=false
+  qJobs.replaceChildren()
+  for(const job of activeJobs.values()){
+   const c=document.createElement('div')
+   c.className='q-card running'
+   c.innerHTML='<div class=q-row><span class=q-name></span><span class="q-badge run">● Active</span></div><div class=q-job></div>'
+   c.querySelector('.q-name').textContent=job.name
+   c.querySelector('.q-job').textContent=job.detail
+   qJobs.append(c)
+  }
+ }else qJobsWrap.hidden=true
+}
+
+// --- Read for Me + Top-Right Popup ---
+const readPopup=$('#read-popup'), rpTitle=$('#rp-title'), rpText=$('#rp-text'), rpOrb=$('#rp-orb')
+const rpPause=$('#rp-pause'), rpStop=$('#rp-stop'), rpClose=$('#rp-close'), rpReplay=$('#rp-replay'), autoReadChk=$('#auto-read')
+let lastSpoken={title:'',text:''}
+
+function stopReading(hidePopup){
+ try{window.speechSynthesis?.cancel()}catch{}
+ activeJobs.delete('read')
+ rpOrb.classList.add('paused')
+ rpPause.textContent='Pause'
+ if(hidePopup)readPopup.hidden=true
+ renderQueue()
+}
+
+function speakWithPopup(title,text){
+ const clean=String(text||'').replace(/\s+/g,' ').trim()
+ if(!clean){
+  rpTitle.textContent=title
+  rpText.textContent='Nothing to read yet.'
+  rpOrb.classList.add('paused')
+  readPopup.hidden=false
+  return
+ }
+ lastSpoken={title,text:clean}
+ rpTitle.textContent=title
+ rpText.textContent=clean
+ rpOrb.classList.remove('paused')
+ rpPause.textContent='Pause'
+ readPopup.hidden=false
+ if(!('speechSynthesis' in window)){
+  rpTitle.textContent=title+' (Speech unavailable)'
+  rpOrb.classList.add('paused')
+  return
+ }
+ try{
+  window.speechSynthesis.cancel()
+  const u=new SpeechSynthesisUtterance(clean.slice(0,2500))
+  u.rate=1.05
+  activeJobs.set('read',{name:'Reading Aloud',detail:title})
+  renderQueue()
+  u.onend=()=>{activeJobs.delete('read');rpOrb.classList.add('paused');renderQueue()}
+  u.onerror=()=>{activeJobs.delete('read');rpOrb.classList.add('paused');renderQueue()}
+  window.speechSynthesis.speak(u)
+ }catch{
+  rpOrb.classList.add('paused')
+ }
+}
+
+function extractLatestReply(t){
+ const b=t.term.buffer.active
+ const end=b.baseY+t.term.rows-1
+ const start=Math.max(0,end-45)
+ const lines=[]
+ for(let i=start;i<=end;i++){
+  const s=b.getLine(i)?.translateToString(true).trim()
+  if(!s)continue
+  if(/^[─━═│┃┌┐└┘├┤┬┴┼\s]+$/.test(s))continue
+  if(/^(?:❯|>|\$|PS\s+[A-Z]:\\)/.test(s)&&s.length<80)continue
+  lines.push(s)
+ }
+ return lines.slice(-14).join(' ')
+}
+
+function readTabReply(t){
+ if(!t)return
+ const name=t.button.lastChild.textContent
+ const text=extractLatestReply(t)
+ speakWithPopup('🔊 '+name,text||'No recent output in '+name)
+}
+
+$('#read-box').onclick=()=>{
+ const text=input.value.trim()
+ speakWithPopup('🔊 Your Box',text||'Your input box is empty.')
+}
+$('#read-cli').onclick=()=>{
+ const t=tabs.get(current)
+ if(t)readTabReply(t)
+}
+rpPause.onclick=()=>{
+ if(!('speechSynthesis' in window))return
+ if(window.speechSynthesis.paused){
+  window.speechSynthesis.resume()
+  rpPause.textContent='Pause'
+  rpOrb.classList.remove('paused')
+ }else if(window.speechSynthesis.speaking){
+  window.speechSynthesis.pause()
+  rpPause.textContent='Resume'
+  rpOrb.classList.add('paused')
+ }
+}
+rpStop.onclick=()=>stopReading(false)
+rpClose.onclick=()=>stopReading(true)
+rpReplay.onclick=()=>{if(lastSpoken.text)speakWithPopup(lastSpoken.title,lastSpoken.text)}
+
+setInterval(()=>{
+ const now=Date.now()
+ for(const t of tabs.values()){
+  if(t.wasRunning&&!isTabRunning(t,now)){
+   t.wasRunning=false
+   if(autoReadChk.checked&&t.id===current){
+    const reply=extractLatestReply(t)
+    if(reply&&reply!==t.lastReadHash){
+     t.lastReadHash=reply
+     speakWithPopup('🔊 '+t.button.lastChild.textContent,reply)
+    }
+   }
+  }
+ }
+ renderQueue()
+},1000)

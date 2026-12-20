@@ -1,22 +1,168 @@
 <!doctype html><meta charset=utf-8><title>Grapefruit</title><link rel=stylesheet href=/x.css>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#101113;color:#eee;font:14px Segoe UI;display:flex;flex-direction:column;height:100vh}
+*{box-sizing:border-box}body{margin:0;background:#101113;color:#eee;font:14px Segoe UI;display:flex;flex-direction:column;height:100vh;overflow:hidden}
 header,nav,footer,section{display:flex;align-items:center;gap:8px;padding:10px 14px}
 strong{font-size:19px;letter-spacing:-.6px}strong:before{content:'✺';color:#ff846d;font-size:26px;margin-right:9px}
 small{color:#abaeb9;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-right:auto;font:13px Consolas}
 button,select,input{background:#282a30;color:inherit;border:1px solid #373941;border-radius:7px;padding:8px 12px;font:inherit;cursor:pointer}
 button:hover,select:hover{background:#41434c}.active{background:#ff917c;color:#181318;font-weight:600}
 nav{overflow:auto;flex:none;padding-top:0}nav button{white-space:nowrap}
-main{display:grid;flex:1;min-height:0;overflow:auto;grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:minmax(255px,1fr);gap:9px;padding:0 14px}
-article{display:flex;flex-direction:column;min-width:0;background:#16171b;border:1px solid #33353b;border-radius:10px;overflow:hidden}
-article.selected{border-color:#ff917c}section{background:#202126;font-weight:600;padding:5px 10px;cursor:pointer}
-section span{margin-right:auto}section button{padding:2px 8px;border:none}
+#workspace{display:flex;flex:1;min-height:0;overflow:hidden;padding:0 14px;gap:0}
+main{display:flex;flex-wrap:wrap;align-content:flex-start;flex:1;min-width:0;min-height:0;overflow:auto;gap:9px;padding-bottom:6px}
+main.single{display:flex;flex-wrap:nowrap;overflow:hidden}
+main.single article:not([hidden]){width:100%!important;height:100%!important;flex:1 1 100%!important}
+article{position:relative;display:flex;flex-direction:column;min-width:260px;min-height:200px;flex:1 1 calc(50% - 9px);height:calc(50% - 6px);background:#16171b;border:1px solid #33353b;border-radius:10px;overflow:hidden}
+article.custom-size{flex:0 0 auto}
+article.selected{border-color:#ff917c}section{background:#202126;font-weight:600;padding:5px 10px;cursor:pointer;gap:6px}
+section span{margin-right:auto;min-width:0}section button{padding:2px 8px;border:none}
 .surface{flex:1;min-height:0;padding:6px}input{flex:1;min-width:0;cursor:text}
+.win-resizer{position:absolute;right:0;bottom:0;width:16px;height:16px;cursor:nwse-resize;z-index:5;background:linear-gradient(135deg,transparent 50%,#555864 50%,#555864 62%,transparent 62%,transparent 75%,#7a7e8f 75%)}
+.win-resizer:hover{background:linear-gradient(135deg,transparent 50%,#ff917c 50%)}
+#queue-resizer{width:7px;cursor:col-resize;flex:none;margin:0 3px;border-radius:4px;background:transparent;transition:background .15s}
+#queue-resizer:hover,#queue-resizer.dragging{background:#ff917c88}
+#queue-panel{width:290px;min-width:190px;max-width:540px;flex:none;display:flex;flex-direction:column;background:#16171b;border:1px solid #33353b;border-radius:10px;overflow:hidden}
+#queue-panel.collapsed{display:none}
+.q-head{display:flex;align-items:center;justify-content:space-between;padding:8px 11px;background:#202126;border-bottom:1px solid #33353b;font-weight:600;font-size:13px}
+.q-summary{font:12px Consolas,monospace;color:#abaeb9;padding:6px 11px;border-bottom:1px solid #282a30;display:flex;gap:10px;align-items:center}
+.q-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px}
+.q-dot.run{background:#79edcd;box-shadow:0 0 6px #79edcd}
+.q-dot.idle{background:#6d7180}
+.q-dot.exit{background:#ff6b6b}
+.q-body{flex:1;overflow:auto;padding:8px;display:flex;flex-direction:column;gap:7px}
+.q-sec-title{font-size:11px;text-transform:uppercase;letter-spacing:.6px;color:#8b8f9e;margin:4px 2px 2px}
+.q-card{background:#1d1e24;border:1px solid #30323a;border-radius:8px;padding:8px 10px;cursor:pointer;transition:border-color .15s}
+.q-card:hover{border-color:#5a5d6c}
+.q-card.selected{border-color:#ff917c}
+.q-card.running{border-left:3px solid #79edcd}
+.q-card.idle{border-left:3px solid #555864}
+.q-card.exited{border-left:3px solid #ff6b6b;opacity:.72}
+.q-row{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.q-name{font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.q-badge{font:11px Consolas,monospace;padding:2px 6px;border-radius:99px;flex:none}
+.q-badge.run{background:#15362e;color:#79edcd}
+.q-badge.idle{background:#282a30;color:#abaeb9}
+.q-badge.exit{background:#3a1d21;color:#ff8a8a}
+.q-job{font:12px Consolas,monospace;color:#b8bcc8;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.q-meta{font:11px Consolas,monospace;color:#7e8291;margin-top:3px;display:flex;justify-content:space-between;gap:6px}
+body.true-fullscreen header,body.true-fullscreen nav,body.true-fullscreen #queue-panel,body.true-fullscreen #queue-resizer{display:none!important}
+body.true-fullscreen #workspace{padding:0}
+body.true-fullscreen main{padding:0;gap:0}
+body.true-fullscreen article{border-radius:0;border:none}
+body.true-fullscreen footer{padding:6px 10px;border-top:1px solid #282a30}
+#fs-exit{display:none;position:fixed;top:10px;left:12px;z-index:9998;background:#16171be6;border:1px solid #ff917c;color:#ff917c;padding:5px 11px;font-size:12px;border-radius:99px;backdrop-filter:blur(6px)}
+body.true-fullscreen #fs-exit{display:inline-flex;align-items:center;gap:6px}
+#read-popup{position:fixed;top:14px;right:14px;width:330px;max-width:calc(100vw - 28px);z-index:9999;background:#11232be8;border:1px solid #59c8d8;border-radius:12px;box-shadow:0 12px 32px #000a;color:#eef9fb;overflow:hidden;backdrop-filter:blur(8px)}
+#read-popup[hidden]{display:none}
+.rp-head{display:flex;align-items:center;gap:8px;padding:8px 10px;background:#163440;border-bottom:1px solid #2a5b6d;font-size:12px;font-weight:600;color:#8de9ef}
+.rp-orb{width:11px;height:11px;border-radius:50%;background:#79edcd;box-shadow:0 0 10px #79edcd;flex:none;animation:rpPulse 1.2s ease-in-out infinite}
+.rp-orb.paused{animation:none;background:#f0b86e;box-shadow:none}
+@keyframes rpPulse{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.35);opacity:.65}}
+.rp-title{margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rp-head button{padding:2px 7px;font-size:11px;background:#1f4857;border-color:#356f82;color:#d6f7fa}
+.rp-text{padding:10px 12px;font:13px/1.45 Segoe UI,sans-serif;max-height:170px;overflow:auto;white-space:pre-wrap;color:#fff}
+.rp-foot{display:flex;align-items:center;gap:6px;padding:7px 10px;background:#0e1d24;border-top:1px solid #214654;font-size:11px}
+.rp-foot button{padding:3px 8px;font-size:11px;background:#193845;border-color:#2b596a}
+.rp-foot label{margin-left:auto;display:flex;align-items:center;gap:4px;color:#9fdbe3;cursor:pointer}
+.rp-foot input[type=checkbox]{flex:none;width:auto;margin:0}
+footer{flex-wrap:wrap;gap:6px;padding:8px 14px}
+footer select,footer button{padding:7px 10px}
+#local-model{max-width:175px;font-size:12px}
+#read-box{padding:7px 9px}
 [hidden]{display:none}
-.meter{font:12px/18px Consolas,monospace;color:#94dfc2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}.active .meter{color:#36211f}section span{min-width:0}nav button{max-width:420px;flex:none;text-align:left}nav{align-items:stretch}dialog{background:#16171b;color:#eee;width:min(700px,90vw);border:1px solid #45464c;border-radius:14px;padding:24px}dialog::backdrop{background:#000a}dialog strong:before{display:none}dialog p{margin:6px 0;color:#94dfc2}dialog p:last-child{color:#aaa;font-size:12px}dialog>div>div{padding:14px;border-top:1px solid #34353b}h2{margin-top:0}</style>
-<header><strong>Grapefruit</strong><small></small><button id=usage>Usage</button><button id=grid>▦ Live grid</button><select id=add><option>＋ New tab</option></select></header>
-<dialog><button style="float:right">Close</button><h2>Model usage</h2><div></div></dialog><nav></nav><main></main>
-<footer><select id=target><option>Selected</option><option>All live tabs</option></select><input placeholder="Send a command or prompt · Enter to send"><button class=active id=submit>Send ↵</button></footer>
+.meter{font:12px/18px Consolas,monospace;color:#94dfc2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}.active .meter{color:#36211f}nav button{max-width:420px;flex:none;text-align:left}nav{align-items:stretch}dialog{background:#16171b;color:#eee;width:min(700px,90vw);border:1px solid #45464c;border-radius:14px;padding:24px}dialog::backdrop{background:#000a}dialog strong:before{display:none}dialog p{margin:6px 0;color:#94dfc2}dialog p:last-child{color:#aaa;font-size:12px}dialog>div>div{padding:14px;border-top:1px solid #34353b}h2{margin-top:0}
+#maistro-dialog{width:min(820px,94vw);max-height:88vh;overflow:auto}
+.m-sec{border-top:1px solid #34353b;padding-top:12px;margin-top:12px}
+.m-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0}
+.m-card{background:#202126;border:1px solid #33353b;border-radius:8px;padding:10px 12px;margin:6px 0}
+.m-out{background:#101113;border:1px solid #33353b;border-radius:7px;padding:8px 10px;font:12px Consolas,monospace;color:#94dfc2;white-space:pre-wrap;max-height:140px;overflow:auto}
+.m-preview{max-width:100%;max-height:240px;border-radius:7px;border:1px solid #373941;margin-top:8px;display:block}
+.m-win{display:flex;align-items:center;gap:6px;padding:4px 0;border-bottom:1px solid #282a30}
+.m-win span{margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.m-win button{padding:3px 8px;font-size:12px}
+.m-on{background:#79edcd;color:#101724;font-weight:600}
+</style>
+<button id=fs-exit title="Exit fullscreen (Esc)">⛶ Exit Fullscreen</button>
+<div id=read-popup hidden>
+ <div class=rp-head>
+  <span class=rp-orb id=rp-orb></span>
+  <span class=rp-title id=rp-title>Reading…</span>
+  <button id=rp-pause title="Pause or resume">Pause</button>
+  <button id=rp-stop title="Stop reading">Stop</button>
+  <button id=rp-close title="Close popup">×</button>
+ </div>
+ <div class=rp-text id=rp-text></div>
+ <div class=rp-foot>
+  <button id=rp-replay title="Read again">↻ Replay</button>
+  <label title="Automatically read new CLI agent replies when they finish"><input type=checkbox id=auto-read> Auto-read CLI</label>
+ </div>
+</div>
+<header>
+ <strong>Grapefruit</strong><small></small>
+ <button id=maistro-btn>⚡ Maistro</button>
+ <button id=usage>Usage</button>
+ <button id=reset-layout title="Reset resized window sizes">↺ Reset sizes</button>
+ <button id=grid>▦ Live grid</button>
+ <button id=fullscreen-btn title="True fullscreen in window (F11)">⛶ Fullscreen</button>
+ <button id=queue-toggle class=active title="Toggle right-side Agent Queue">☰ Queue</button>
+ <select id=add><option>＋ New tab</option></select>
+</header>
+<dialog id=usage-dialog><button style="float:right">Close</button><h2>Model usage</h2><div></div></dialog>
+<dialog id=maistro-dialog>
+ <div class=m-row style="justify-content:space-between;margin-top:0">
+  <h2 style="margin:0">⚡ Maistro Bridge</h2>
+  <div class=m-row style="margin:0"><button id=m-launch>Launch Maistro GUI</button><button id=m-close>Close</button></div>
+ </div>
+ <div class=m-sec>
+  <div class=m-row><strong style="font-size:14px">Plugins</strong><button id=m-refresh>Refresh</button></div>
+  <div id=m-plugins></div>
+ </div>
+ <div class=m-sec>
+  <div class=m-row><strong style="font-size:14px">Screen Vision</strong><button id=m-capture class=active>Capture Screen</button><button id=m-send-img disabled>Ask selected tab about screen</button><button id=m-paste-img disabled>Paste path</button></div>
+  <div id=m-img-path style="font:12px Consolas;color:#abaeb9"></div>
+  <img id=m-preview class=m-preview hidden alt="Captured primary screen">
+ </div>
+ <div class=m-sec>
+  <div class=m-row><strong style="font-size:14px">Desktop Control</strong><button id=m-list-win>List Windows</button></div>
+  <div id=m-windows></div>
+ </div>
+ <div class=m-sec>
+  <div class=m-row><strong style="font-size:14px">Mouse &amp; Keyboard</strong></div>
+  <div class=m-row>
+   <input id=m-win-title placeholder="Exact window title" style="flex:2;min-width:160px">
+   <input id=m-x placeholder="X" style="max-width:72px">
+   <input id=m-y placeholder="Y" style="max-width:72px">
+   <input id=m-text placeholder="Optional text (leave empty to click)" style="flex:2;min-width:160px">
+   <button id=m-input-run class=active>Run Input</button>
+  </div>
+ </div>
+ <div class=m-sec>
+  <div class=m-row><strong style="font-size:14px">Output</strong></div>
+  <div id=m-out class=m-out>Ready. Connected to X:\Skydive\maistro_bridge.py</div>
+ </div>
+</dialog>
+<nav></nav>
+<div id=workspace>
+ <main></main>
+ <div id=queue-resizer title="Drag to resize Queue panel"></div>
+ <aside id=queue-panel>
+  <div class=q-head><span>Agent Queue</span><button id=q-close style="padding:2px 7px;font-size:12px">×</button></div>
+  <div class=q-summary id=q-summary><span><i class="q-dot run"></i>0 running</span><span><i class="q-dot idle"></i>0 idle</span></div>
+  <div class=q-body>
+   <div id=queue-jobs-wrap hidden><div class=q-sec-title>Active Jobs</div><div id=queue-jobs></div></div>
+   <div class=q-sec-title>Agents</div>
+   <div id=queue-agents></div>
+  </div>
+ </aside>
+</div>
+<footer>
+ <select id=target><option>Selected</option><option>All live tabs</option><option value=maistro>Maistro · local plugins</option></select>
+ <input id=prompt-input placeholder="Send a command or prompt · Enter to send">
+ <button id=read-box title="Read what is in my input box (with top-right popup)">🔊 Box</button>
+ <button id=read-cli title="Read latest agent reply from selected CLI tab (with top-right popup)">🔊 Read CLI</button>
+ <select id=local-model title="Choose local model for Dictate auto-fix, Fix, and Enhance"><option value=auto>Model: Auto</option></select>
+ <button id=dictate title="Dictate using Maistro speech recognition">🎤 Dictate</button>
+ <button id=autocorrect title="Auto-correct draft with chosen local model">✨ Fix</button>
+ <button id=enhance title="Enhance and clarify prompt with chosen local model">⚡ Enhance</button>
+ <button class=active id=submit>Send ↵</button>
+</footer>
 <script src=/x.js></script><script src=/fit.js></script><script src=/ui.js></script>
-
-
