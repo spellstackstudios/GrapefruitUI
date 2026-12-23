@@ -61,7 +61,7 @@ $('#grid').onclick=()=>show(current,true)
 function create(start){
  const id=++serial,box=document.createElement('article'),button=document.createElement('button')
  button.textContent=names[start]+'  ·  '+id
- box.innerHTML='<section><span></span><button title="Read latest reply aloud">🔊</button><button title="Copy selection or visible output">Copy</button><button title="True fullscreen this window">⛶</button><button title="Close terminal">×</button></section><div class=surface></div><div class=win-resizer title="Drag to resize window"></div>'
+ box.innerHTML='<section><span></span><button title="Read latest reply aloud">🔊</button><button title="Quick snapshot (save PNG to screenshots folder)">📸</button><button title="Download terminal snapshot as PNG">⬇</button><button title="Copy selection or visible output">Copy</button><button title="True fullscreen this window">⛶</button><button title="Close terminal">×</button></section><div class=surface></div><div class=win-resizer title="Drag to resize window"></div>'
  const label=box.querySelector('span')
  label.textContent='●  '+button.textContent
  $('nav').append(button);mainEl.append(box)
@@ -84,8 +84,10 @@ function create(start){
  term.onFocus?.(()=>{if(current!==id)show(id,grid)})
  box.addEventListener('pointerdown',()=>{if(current!==id)show(id,grid)})
  button.onclick=()=>show(id,false)
- const [readBtn,copy,zoom,close]=box.querySelectorAll('section button')
+ const [readBtn,quickSnapBtn,dlSnapBtn,copy,zoom,close]=box.querySelectorAll('section button')
  readBtn.onclick=e=>{e.stopPropagation();readTabReply(t)}
+ quickSnapBtn.onclick=e=>{e.stopPropagation();quickTerminalSnapshot(t,quickSnapBtn)}
+ dlSnapBtn.onclick=e=>{e.stopPropagation();downloadTerminalSnapshot(t,dlSnapBtn)}
  copy.onclick=async()=>{
   const b=term.buffer.active
   await navigator.clipboard.writeText(term.getSelection()||Array.from({length:term.rows},(_,i)=>b.getLine(b.viewportY+i)?.translateToString(true)).join('\n'))
@@ -134,6 +136,16 @@ ws.onmessage=e=>{
  if(m.models){populateModels(m.models);return}
  if(m.dictate){handleDictate(m.dictate);return}
  if(m.autocorrect){handleAutocorrect(m.autocorrect);return}
+ if(m.shotInfo){
+  const fn=shotPending.get(m.shotInfo.reqId)
+  if(fn){shotPending.delete(m.shotInfo.reqId);fn(m.shotInfo)}
+  return
+ }
+ if(m.shotCapture){
+  const fn=shotPending.get(m.shotCapture.reqId)
+  if(fn){shotPending.delete(m.shotCapture.reqId);fn(m.shotCapture)}
+  return
+ }
  if(m.maistro){
   const fn=maistroPending.get(m.maistro.reqId)
   if(fn){maistroPending.delete(m.maistro.reqId);fn(m.maistro)}
@@ -655,3 +667,307 @@ setInterval(()=>{
  }
  renderQueue()
 },1000)
+
+// --- Screenshots (Selected CLI, All CLIs, Selected Windows) + Git Commit & Upload ---
+const shotPending=new Map()
+let shotReq=0
+function shotCall(type,payload={}){
+ return new Promise(resolve=>{
+  if(ws.readyState!==1)return resolve({ok:false,error:'Disconnected from Grapefruit server'})
+  const reqId=++shotReq
+  shotPending.set(reqId,resolve)
+  ws.send(JSON.stringify({[type]:{reqId,...payload}}))
+ })
+}
+
+const sDialog=$('#shot-dialog'), sRepo=$('#s-repo'), sCliWrap=$('#s-cli-wrap'), sWinWrap=$('#s-win-wrap')
+const sCliList=$('#s-cli-list'), sWinList=$('#s-win-list'), sSubdir=$('#s-subdir'), sMsg=$('#s-msg')
+const sCommit=$('#s-commit'), sPush=$('#s-push'), sRun=$('#s-run'), sOut=$('#s-out'), sThumbs=$('#s-thumbs')
+const sModeBtns={sel:$('#s-mode-sel'),all:$('#s-mode-all'),win:$('#s-mode-win'),custom:$('#s-mode-custom')}
+let sMode='sel', cachedWindows=[]
+
+const ANSI16=['#16171b','#ff6b6b','#79edcd','#f0b86e','#6ea8fe','#d386f2','#59c8d8','#d8dce6','#6d7180','#ff8a8a','#94dfc2','#ffd580','#91c0ff','#e3a6ff','#8de9ef','#ffffff']
+function ansiColor(idx){
+ if(idx<16)return ANSI16[idx]||'#eeeeee'
+ if(idx<232){
+  const n=idx-16, r=Math.floor(n/36), g=Math.floor((n%36)/6), b=n%6
+  const v=x=>x?55+x*40:0
+  return `rgb(${v(r)},${v(g)},${v(b)})`
+ }
+ const gray=8+(idx-232)*10
+ return `rgb(${gray},${gray},${gray})`
+}
+function cellFgColor(cell){
+ if(!cell)return '#eeeeee'
+ if(cell.isFgRGB?.()){
+  const c=cell.getFgColor()
+  return `rgb(${(c>>16)&255},${(c>>8)&255},${c&255})`
+ }
+ if(cell.isFgPalette?.())return ansiColor(cell.getFgColor())
+ return '#eeeeee'
+}
+function renderTerminalPng(t){
+ const cols=Math.max(40,t.term.cols||80), rows=Math.max(12,t.term.rows||24)
+ const fontSize=14, lineH=19, charW=8.45, padX=14, padY=12, headH=36
+ const width=Math.ceil(cols*charW+padX*2), height=headH+rows*lineH+padY*2
+ const canvas=document.createElement('canvas')
+ canvas.width=width; canvas.height=height
+ const ctx=canvas.getContext('2d')
+ ctx.fillStyle='#16171b'; ctx.fillRect(0,0,width,height)
+ ctx.fillStyle='#202126'; ctx.fillRect(0,0,width,headH)
+ ctx.strokeStyle='#33353b'; ctx.beginPath(); ctx.moveTo(0,headH+.5); ctx.lineTo(width,headH+.5); ctx.stroke()
+ ctx.fillStyle='#ff917c'; ctx.font='600 13px "Segoe UI", sans-serif'
+ const title=t.button.lastChild.textContent+(t.model?'  ·  '+t.model:'')
+ ctx.fillText('●  '+title,padX,22)
+ const stamp=new Date().toLocaleString()
+ ctx.fillStyle='#8b8f9e'; ctx.font='12px Consolas, monospace'
+ const sw=ctx.measureText(stamp).width
+ ctx.fillText(stamp,width-padX-sw,22)
+ ctx.font=`${fontSize}px Consolas, monospace`
+ ctx.textBaseline='top'
+ const buf=t.term.buffer.active
+ const reusable=buf.getNullCell?buf.getNullCell():null
+ for(let r=0;r<rows;r++){
+  const line=buf.getLine(buf.viewportY+r)
+  if(!line)continue
+  const y=headH+padY+r*lineH
+  if(reusable&&line.getCell){
+   let runText='', runColor='#eeeeee', runX=padX
+   for(let c=0;c<cols;c++){
+    const cell=line.getCell(c,reusable)
+    if(!cell)continue
+    const ch=cell.getChars()||' '
+    const fg=cellFgColor(cell)
+    if(fg!==runColor){
+     if(runText.trim()){ctx.fillStyle=runColor;ctx.fillText(runText,runX,y)}
+     runColor=fg; runText=ch; runX=padX+c*charW
+    }else{
+     runText+=ch
+    }
+   }
+   if(runText.trim()){ctx.fillStyle=runColor;ctx.fillText(runText,runX,y)}
+  }else{
+   ctx.fillStyle='#eeeeee'
+   ctx.fillText(line.translateToString(true),padX,y)
+  }
+ }
+ return canvas.toDataURL('image/png')
+}
+
+function snapshotFilename(t){
+ const slug=(t.button.lastChild.textContent||'terminal').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'')||'terminal'
+ const d=new Date(), p=n=>String(n).padStart(2,'0')
+ const stamp=`${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
+ return `${slug}_${stamp}.png`
+}
+
+function downloadTerminalSnapshot(t,btn){
+ const orig=btn.textContent, origTitle=btn.title
+ try{
+  const dataUrl=renderTerminalPng(t)
+  const a=document.createElement('a')
+  a.href=dataUrl
+  a.download=snapshotFilename(t)
+  document.body.append(a)
+  a.click()
+  a.remove()
+  btn.textContent='✓'
+  btn.title='Downloaded '+a.download
+ }catch(err){
+  btn.textContent='✗'
+  btn.title='Download failed: '+(err?.message||err)
+ }
+ setTimeout(()=>{btn.textContent=orig;btn.title=origTitle},1400)
+}
+
+async function quickTerminalSnapshot(t,btn){
+ if(btn.disabled)return
+ const orig=btn.textContent, origTitle=btn.title
+ btn.disabled=true
+ btn.textContent='…'
+ try{
+  const dataUrl=renderTerminalPng(t)
+  const res=await shotCall('shotCapture',{
+   images:[{name:t.button.lastChild.textContent,dataUrl}],
+   windows:[],
+   subdir:sSubdir.value.trim()||'screenshots',
+   commit:false,
+   push:false
+  })
+  if(res.ok&&res.saved?.length){
+   btn.textContent='✓'
+   btn.title='Saved: '+(res.saved[0].relPath||res.saved[0].absPath)
+  }else{
+   btn.textContent='✗'
+   btn.title='Snapshot failed: '+(res.error||'Unknown error')
+  }
+ }catch(err){
+  btn.textContent='✗'
+  btn.title='Snapshot failed: '+(err?.message||err)
+ }finally{
+  btn.disabled=false
+  setTimeout(()=>{btn.textContent=orig;btn.title=origTitle},1600)
+ }
+}
+
+function updateShotBtnLabel(){
+ sPush.disabled=!sCommit.checked
+ if(!sCommit.checked)sRun.textContent='📸 Capture Screenshots'
+ else if(sPush.checked)sRun.textContent='📸 Capture, Commit & Upload'
+ else sRun.textContent='📸 Capture & Commit'
+}
+sCommit.onchange=updateShotBtnLabel
+sPush.onchange=updateShotBtnLabel
+
+function renderShotCliList(){
+ sCliList.replaceChildren()
+ for(const t of tabs.values()){
+  const lbl=document.createElement('label')
+  lbl.className='s-item'
+  const chk=document.createElement('input')
+  chk.type='checkbox'
+  chk.dataset.tabId=String(t.id)
+  chk.checked=sMode==='all'||(sMode==='sel'&&t.id===current)||(sMode==='custom'&&t.id===current)
+  const sp=document.createElement('span')
+  sp.textContent=t.button.lastChild.textContent+(t.done?' (exited)':'')
+  const sm=document.createElement('small')
+  sm.textContent=t.model||(t.id===current?'selected':'')
+  lbl.append(chk,sp,sm)
+  sCliList.append(lbl)
+ }
+}
+
+function renderShotWinList(){
+ sWinList.replaceChildren()
+ if(!cachedWindows.length){
+  const d=document.createElement('div')
+  d.style.cssText='font:12px Consolas;color:#8b8f9e;padding:6px'
+  d.textContent='No visible desktop windows found. Click Refresh Windows.'
+  sWinList.append(d)
+  return
+ }
+ for(const w of cachedWindows){
+  const lbl=document.createElement('label')
+  lbl.className='s-item'
+  const chk=document.createElement('input')
+  chk.type='checkbox'
+  chk.dataset.hwnd=String(w.hwnd)
+  chk.dataset.title=w.title
+  const sp=document.createElement('span')
+  sp.textContent=w.title
+  sp.title=w.title
+  const sm=document.createElement('small')
+  sm.textContent=`${w.width}×${w.height}`+(w.minimized?' · min':'')
+  lbl.append(chk,sp,sm)
+  sWinList.append(lbl)
+ }
+}
+
+function setShotMode(mode){
+ sMode=mode
+ for(const [k,b] of Object.entries(sModeBtns))b.classList.toggle('active',k===mode)
+ sCliWrap.hidden=mode==='win'
+ sWinWrap.hidden=mode==='sel'||mode==='all'
+ for(const chk of sCliList.querySelectorAll('input[type=checkbox]')){
+  const id=Number(chk.dataset.tabId)
+  if(mode==='sel')chk.checked=id===current
+  else if(mode==='all')chk.checked=true
+  else if(mode==='win')chk.checked=false
+ }
+ if(mode==='sel'||mode==='all'){
+  for(const chk of sWinList.querySelectorAll('input[type=checkbox]'))chk.checked=false
+ }
+}
+for(const [k,b] of Object.entries(sModeBtns))b.onclick=()=>setShotMode(k)
+$('#s-cli-all').onclick=()=>{for(const c of sCliList.querySelectorAll('input'))c.checked=true}
+$('#s-cli-none').onclick=()=>{for(const c of sCliList.querySelectorAll('input'))c.checked=false}
+$('#s-win-none').onclick=()=>{for(const c of sWinList.querySelectorAll('input'))c.checked=false}
+
+async function refreshShotInfo(){
+ sRepo.textContent='Checking Git repo & desktop windows…'
+ const res=await shotCall('shotInfo')
+ if(res.git?.ok){
+  sRepo.textContent=`Git: ${res.git.root} (${res.git.branch||'HEAD'})`
+  sRepo.title=res.git.remote||res.git.root
+ }else{
+  sRepo.textContent='Git: '+(res.git?.error||'No git repository found')
+ }
+ cachedWindows=res.windows||[]
+ renderShotWinList()
+ if(res.winError)sOut.textContent='Window list warning: '+res.winError
+}
+
+$('#shot-btn').onclick=async()=>{
+ renderShotCliList()
+ setShotMode('sel')
+ updateShotBtnLabel()
+ sThumbs.replaceChildren()
+ sOut.textContent='Choose Selected CLI, All CLIs, Selected Windows, or Custom Mix.'
+ sDialog.showModal()
+ await refreshShotInfo()
+}
+$('#s-close').onclick=()=>sDialog.close()
+$('#s-win-refresh').onclick=refreshShotInfo
+
+sRun.onclick=async()=>{
+ const cliIds=[...sCliList.querySelectorAll('input:checked')].map(c=>Number(c.dataset.tabId))
+ const winSel=[...sWinList.querySelectorAll('input:checked')].map(c=>({hwnd:c.dataset.hwnd,title:c.dataset.title}))
+ if(!cliIds.length&&!winSel.length){
+  sOut.textContent='Select at least one CLI tab or desktop window first.'
+  return
+ }
+ sRun.disabled=true
+ sOut.textContent=`Capturing ${cliIds.length} CLI tab(s) and ${winSel.length} window(s)…`
+ sThumbs.replaceChildren()
+ activeJobs.set('shot',{name:'Screenshots & Git',detail:`${cliIds.length} CLI · ${winSel.length} win`})
+ renderQueue()
+ try{
+  const images=[]
+  for(const id of cliIds){
+   const t=tabs.get(id)
+   if(!t)continue
+   images.push({name:t.button.lastChild.textContent,dataUrl:renderTerminalPng(t)})
+  }
+  const res=await shotCall('shotCapture',{
+   images,
+   windows:winSel,
+   subdir:sSubdir.value.trim()||'screenshots',
+   commit:sCommit.checked,
+   push:sCommit.checked&&sPush.checked,
+   commitMessage:sMsg.value.trim()
+  })
+  if(!res.ok){
+   sOut.textContent='Error: '+(res.error||'Capture failed')
+  }else{
+   const lines=[`Saved ${res.saved.length} screenshot(s):`,...res.saved.map(s=>'  • '+s.relPath)]
+   if(res.errors?.length)lines.push('Warnings: '+res.errors.join('; '))
+   if(sCommit.checked){
+    if(res.git?.committed){
+     lines.push(`Git commit: ${res.git.hash} on ${res.git.branch||'HEAD'}`)
+     if(sPush.checked){
+      lines.push(res.git.pushed?'Git push: uploaded to remote ✓':('Git push error: '+res.git.error))
+     }
+    }else{
+     lines.push('Git error: '+(res.git?.error||'Commit failed'))
+    }
+   }
+   sOut.textContent=lines.join('\n')
+   for(const s of res.saved){
+    const card=document.createElement('div')
+    card.className='s-thumb'
+    const img=document.createElement('img')
+    img.src=s.previewUrl
+    img.alt=s.label
+    const cap=document.createElement('div')
+    cap.textContent=s.filename
+    cap.title=s.absPath
+    card.append(img,cap)
+    sThumbs.append(card)
+   }
+  }
+ }finally{
+  sRun.disabled=false
+  activeJobs.delete('shot')
+  renderQueue()
+ }
+}

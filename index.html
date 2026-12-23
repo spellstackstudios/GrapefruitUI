@@ -80,6 +80,18 @@ footer select,footer button{padding:7px 10px}
 .m-win span{margin-right:auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
 .m-win button{padding:3px 8px;font-size:12px}
 .m-on{background:#79edcd;color:#101724;font-weight:600}
+#shot-dialog{width:min(840px,94vw);max-height:90vh;overflow:auto}
+.s-list{max-height:170px;overflow:auto;border:1px solid #30323a;border-radius:8px;padding:6px 8px;background:#101113;display:flex;flex-direction:column;gap:4px}
+.s-item{display:flex;align-items:center;gap:8px;font-size:13px;padding:3px 4px;border-radius:5px;cursor:pointer}
+.s-item:hover{background:#202126}
+.s-item input[type=checkbox]{flex:none;width:auto;margin:0}
+.s-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.s-item small{margin-left:auto;margin-right:0;font-size:11px;color:#7e8291}
+.s-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px;margin-top:8px}
+.s-thumb{background:#202126;border:1px solid #33353b;border-radius:8px;padding:6px;display:flex;flex-direction:column;gap:4px}
+.s-thumb img{width:100%;height:115px;object-fit:contain;background:#101113;border-radius:5px}
+.s-thumb div{font:11px Consolas,monospace;color:#b8bcc8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.s-badge{font:12px Consolas,monospace;color:#94dfc2;background:#15362e;border:1px solid #245c4e;border-radius:6px;padding:4px 8px}
 </style>
 <button id=fs-exit title="Exit fullscreen (Esc)">⛶ Exit Fullscreen</button>
 <div id=read-popup hidden>
@@ -98,6 +110,7 @@ footer select,footer button{padding:7px 10px}
 </div>
 <header>
  <strong>Grapefruit</strong><small></small>
+ <button id=shot-btn title="Take screenshots from selected CLI, all CLIs, or selected windows, then commit and push to Git">📸 Shot &amp; Git</button>
  <button id=maistro-btn>⚡ Maistro</button>
  <button id=usage>Usage</button>
  <button id=reset-layout title="Reset resized window sizes">↺ Reset sizes</button>
@@ -107,6 +120,53 @@ footer select,footer button{padding:7px 10px}
  <select id=add><option>＋ New tab</option></select>
 </header>
 <dialog id=usage-dialog><button style="float:right">Close</button><h2>Model usage</h2><div></div></dialog>
+<dialog id=shot-dialog>
+ <div class=m-row style="justify-content:space-between;margin-top:0">
+  <h2 style="margin:0">📸 Screenshots &amp; Git Upload</h2>
+  <button id=s-close>Close</button>
+ </div>
+ <div class=m-row style="margin-top:4px">
+  <span id=s-repo class=s-badge>Detecting git repo…</span>
+ </div>
+ <div class=m-sec>
+  <div class=m-row>
+   <strong style="font-size:14px">Capture Target</strong>
+   <button id=s-mode-sel class=active>Selected CLI</button>
+   <button id=s-mode-all>All CLIs</button>
+   <button id=s-mode-win>Selected Windows</button>
+   <button id=s-mode-custom>Custom Mix</button>
+  </div>
+ </div>
+ <div id=s-cli-wrap class=m-sec>
+  <div class=m-row style="justify-content:space-between">
+   <strong style="font-size:13px">CLI Tabs</strong>
+   <div class=m-row style="margin:0"><button id=s-cli-all style="padding:3px 8px;font-size:12px">All</button><button id=s-cli-none style="padding:3px 8px;font-size:12px">None</button></div>
+  </div>
+  <div id=s-cli-list class=s-list></div>
+ </div>
+ <div id=s-win-wrap class=m-sec>
+  <div class=m-row style="justify-content:space-between">
+   <strong style="font-size:13px">Desktop Windows</strong>
+   <div class=m-row style="margin:0"><button id=s-win-refresh style="padding:3px 8px;font-size:12px">↻ Refresh Windows</button><button id=s-win-none style="padding:3px 8px;font-size:12px">Clear</button></div>
+  </div>
+  <div id=s-win-list class=s-list></div>
+ </div>
+ <div class=m-sec>
+  <div class=m-row>
+   <input id=s-subdir value=screenshots placeholder="Folder in repo (e.g. screenshots)" style="max-width:190px">
+   <input id=s-msg placeholder="Git commit message (auto-generated if blank)">
+  </div>
+  <div class=m-row>
+   <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px"><input type=checkbox id=s-commit checked style="flex:none;width:auto"> Commit to Git</label>
+   <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:13px"><input type=checkbox id=s-push checked style="flex:none;width:auto"> Push (upload) to remote</label>
+   <button id=s-run class=active style="margin-left:auto">📸 Capture, Commit &amp; Upload</button>
+  </div>
+ </div>
+ <div class=m-sec>
+  <div id=s-out class=m-out>Choose a target and click Capture, Commit &amp; Upload.</div>
+  <div id=s-thumbs class=s-grid></div>
+ </div>
+</dialog>
 <dialog id=maistro-dialog>
  <div class=m-row style="justify-content:space-between;margin-top:0">
   <h2 style="margin:0">⚡ Maistro Bridge</h2>

@@ -129,6 +129,192 @@ function findCodex(dirs){
  }catch{}
  throw Error('Codex unavailable. If npm is updating, wait for it to finish and open a new GPT tab. Otherwise install Codex and restart Grapefruit.')
 }
+function runGitIn(dir,args,timeout=15000){
+ return execFileSync('git',args,{cwd:dir,encoding:'utf8',timeout,windowsHide:true,stdio:['ignore','pipe','pipe']}).trim()
+}
+function findGitInfo(){
+ const candidates=[process.cwd(),__dirname,path.join(__dirname,'Grapefruit')]
+ for(const dir of candidates){
+  if(!dir||!fs.existsSync(dir))continue
+  try{
+   const root=runGitIn(dir,['rev-parse','--show-toplevel'],4000)
+   if(root){
+    let branch='',remote=''
+    try{branch=runGitIn(root,['rev-parse','--abbrev-ref','HEAD'],3000)}catch{}
+    try{remote=runGitIn(root,['remote','get-url','origin'],3000)}catch{}
+    return {ok:true,root,branch,remote}
+   }
+  }catch{}
+ }
+ return {ok:false,root:process.cwd(),error:'No git repository found in current folder.'}
+}
+function sanitizeSlug(s){
+ return String(s||'shot').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,48)||'shot'
+}
+function runPowerShell(script,timeout=15000){
+ return new Promise(resolve=>{
+  const ps=path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe')
+  const proc=spawn(ps,['-NoProfile','-NonInteractive','-STA','-Command',script],{windowsHide:true})
+  let out='',err=''
+  const timer=setTimeout(()=>{try{proc.kill()}catch{};resolve({ok:false,error:'PowerShell timed out'})},timeout)
+  proc.stdout.on('data',d=>out+=d.toString('utf8'))
+  proc.stderr.on('data',d=>err+=d.toString('utf8'))
+  proc.on('error',e=>{clearTimeout(timer);resolve({ok:false,error:e.message})})
+  proc.on('close',code=>{clearTimeout(timer);resolve({ok:code===0,out:out.trim(),err:err.trim()})})
+ })
+}
+async function listDesktopWindows(){
+ const ps=`
+Add-Type @"
+using System;
+using System.Text;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public class WinEnum {
+ public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+ [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+ [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+ [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+ [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+ [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr hWnd);
+ [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+ [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+ public static List<object> List() {
+  var res = new List<object>();
+  EnumWindows((h, l) => {
+   if (!IsWindowVisible(h)) return true;
+   int len = GetWindowTextLength(h);
+   if (len <= 0) return true;
+   var sb = new StringBuilder(len + 1);
+   GetWindowText(h, sb, sb.Capacity);
+   string title = sb.ToString().Trim();
+   if (string.IsNullOrEmpty(title)) return true;
+   RECT r;
+   if (!GetWindowRect(h, out r)) return true;
+   int w = r.Right - r.Left, ht = r.Bottom - r.Top;
+   if (w < 60 || ht < 40) return true;
+   res.Add(new { hwnd = h.ToInt64().ToString(), title = title, width = w, height = ht, minimized = IsIconic(h) });
+   return true;
+  }, IntPtr.Zero);
+  return res;
+ }
+}
+"@
+[WinEnum]::List() | ConvertTo-Json -Compress
+`
+ const res=await runPowerShell(ps,10000)
+ if(!res.ok)return {ok:false,error:res.err||'Failed to list windows',windows:[]}
+ try{
+  const parsed=res.out?JSON.parse(res.out):[]
+  const windows=Array.isArray(parsed)?parsed:[parsed]
+  return {ok:true,windows}
+ }catch(e){
+  return {ok:false,error:'Could not parse window list: '+e.message,windows:[]}
+ }
+}
+async function captureDesktopWindow(hwnd,outPath){
+ const safeHwnd=String(hwnd||'').replace(/[^0-9-]/g,'')
+ const safePath=outPath.replace(/'/g,"''")
+ const ps=`
+Add-Type -AssemblyName System.Drawing
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class WinCap {
+ [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+ [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+ [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
+ [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+ [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+}
+"@
+$h = [IntPtr][Int64]${safeHwnd}
+if ([WinCap]::IsIconic($h)) { [WinCap]::ShowWindow($h, 9) | Out-Null; Start-Sleep -Milliseconds 180 }
+$r = New-Object WinCap+RECT
+if (-not [WinCap]::GetWindowRect($h, [ref]$r)) { throw "GetWindowRect failed" }
+$w = [Math]::Max(1, $r.Right - $r.Left)
+$ht = [Math]::Max(1, $r.Bottom - $r.Top)
+$bmp = New-Object System.Drawing.Bitmap($w, $ht)
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$hdc = $g.GetHdc()
+$ok = [WinCap]::PrintWindow($h, $hdc, 2)
+$g.ReleaseHdc($hdc)
+if (-not $ok) {
+ $g.CopyFromScreen($r.Left, $r.Top, 0, 0, (New-Object System.Drawing.Size($w, $ht)))
+}
+$g.Dispose()
+$bmp.Save('${safePath}', [System.Drawing.Imaging.ImageFormat]::Png)
+$bmp.Dispose()
+Write-Output "OK"
+`
+ const res=await runPowerShell(ps,15000)
+ return res.ok&&fs.existsSync(outPath)?{ok:true}:{ok:false,error:res.err||res.out||'Window capture failed'}
+}
+const shotPreviewMap=new Map()
+async function handleShotCapture(payload){
+ const {images=[],windows=[],commit=true,push=true,commitMessage='',subdir='screenshots'}=payload||{}
+ const gitInfo=findGitInfo()
+ const baseDir=gitInfo.ok?gitInfo.root:process.cwd()
+ const cleanSub=String(subdir||'screenshots').replace(/^[/\\]+|[/\\]+$/g,'').replace(/\.\./g,'')||'screenshots'
+ const outDir=path.join(baseDir,cleanSub)
+ fs.mkdirSync(outDir,{recursive:true})
+ const now=new Date()
+ const pad=n=>String(n).padStart(2,'0')
+ const stamp=`${now.getFullYear()}${pad(now.getMonth()+1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+ const saved=[], errors=[]
+ let idx=0
+ for(const img of images){
+  const m=String(img.dataUrl||'').match(/^data:image\/png;base64,(.+)$/)
+  if(!m){errors.push('Invalid PNG data for '+(img.name||'CLI'));continue}
+  const filename=`${stamp}-${++idx}-${sanitizeSlug(img.name)}.png`
+  const absPath=path.join(outDir,filename)
+  fs.writeFileSync(absPath,Buffer.from(m[1],'base64'))
+  const relPath=path.relative(baseDir,absPath).replace(/\\/g,'/')
+  const key=require('node:crypto').randomBytes(8).toString('hex')+'.png'
+  shotPreviewMap.set(key,absPath)
+  saved.push({filename,relPath,absPath,label:img.name||filename,previewUrl:'/shot-preview/'+key})
+ }
+ for(const win of windows){
+  const filename=`${stamp}-${++idx}-win-${sanitizeSlug(win.title)}.png`
+  const absPath=path.join(outDir,filename)
+  const cap=await captureDesktopWindow(win.hwnd,absPath)
+  if(!cap.ok){errors.push(`Window "${win.title}": ${cap.error}`);continue}
+  const relPath=path.relative(baseDir,absPath).replace(/\\/g,'/')
+  const key=require('node:crypto').randomBytes(8).toString('hex')+'.png'
+  shotPreviewMap.set(key,absPath)
+  saved.push({filename,relPath,absPath,label:win.title||filename,previewUrl:'/shot-preview/'+key})
+ }
+ if(!saved.length){
+  return {ok:false,saved:[],errors,error:errors.join('; ')||'No screenshots were captured.'}
+ }
+ const gitRes={ok:gitInfo.ok,root:gitInfo.root,branch:gitInfo.branch,remote:gitInfo.remote,committed:false,pushed:false,hash:'',output:'',error:''}
+ if(commit){
+  if(!gitInfo.ok){
+   gitRes.error=gitInfo.error||'No git repository found.'
+  }else{
+   try{
+    runGitIn(gitInfo.root,['add','--', ...saved.map(s=>s.relPath)],10000)
+    const msg=(commitMessage||'').trim()||`Add ${saved.length} screenshot${saved.length===1?'':'s'} (${stamp})`
+    const commitOut=runGitIn(gitInfo.root,['commit','-m',msg,'--', ...saved.map(s=>s.relPath)],15000)
+    gitRes.committed=true
+    gitRes.hash=runGitIn(gitInfo.root,['rev-parse','--short','HEAD'],4000)
+    gitRes.output=commitOut
+    if(push){
+     try{
+      const pushOut=runGitIn(gitInfo.root,['push'],25000)
+      gitRes.pushed=true
+      if(pushOut)gitRes.output+='\n'+pushOut
+     }catch(pe){
+      gitRes.error='Committed '+gitRes.hash+', but git push failed: '+(pe.stderr||pe.message||pe).toString().trim()
+     }
+    }
+   }catch(ce){
+    gitRes.error='Git commit failed: '+(ce.stderr||ce.message||ce).toString().trim()
+   }
+  }
+ }
+ return {ok:true,saved,errors,git:gitRes}
+}
 function runGit(args,timeout=8000){
  return execFileSync('git',args,{cwd:__dirname,encoding:'utf8',timeout,windowsHide:true,stdio:['ignore','pipe','pipe']}).trim()
 }
@@ -195,9 +381,16 @@ const server=http.createServer((req,res)=>{
   res.writeHead(200,{'Content-Type':'image/png','Cache-Control':'no-store'})
   return res.end(fs.readFileSync(img))
  }
+ const shotPrev=req.url.match(/^\/shot-preview\/([a-f0-9]+\.png)$/i)
+ if(shotPrev){
+  const img=shotPreviewMap.get(shotPrev[1])
+  if(!img||!fs.existsSync(img))return res.writeHead(404).end()
+  res.writeHead(200,{'Content-Type':'image/png','Cache-Control':'no-store'})
+  return res.end(fs.readFileSync(img))
+ }
  const file=Object.hasOwn(assets,req.url)&&assets[req.url]
  if(!file)return res.writeHead(404).end()
- res.writeHead(200,{'Content-Type':file.endsWith('js')?'application/javascript':file.endsWith('css')?'text/css':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; connect-src "+origin.replace('http','ws')})
+ res.writeHead(200,{'Content-Type':file.endsWith('js')?'application/javascript':file.endsWith('css')?'text/css':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; connect-src "+origin.replace('http','ws')})
  res.end(fs.readFileSync(path.join(__dirname,file)))
 })
 const sockets=new WebSocketServer({noServer:true})
@@ -246,6 +439,17 @@ server.on('upgrade',(req,socket,head)=>{
    if(msg.autocorrect){
     const {reqId,text,mode,model}=msg.autocorrect
     localAutocorrect(String(text||''),mode||'fix',model||'auto').then(res=>send({autocorrect:{reqId,mode:mode||'fix',...res}}))
+    return
+   }
+   if(msg.shotInfo){
+    const {reqId}=msg.shotInfo
+    const git=findGitInfo()
+    listDesktopWindows().then(w=>send({shotInfo:{reqId,git,windows:w.windows||[],winError:w.ok?'':w.error}}))
+    return
+   }
+   if(msg.shotCapture){
+    const {reqId,...payload}=msg.shotCapture
+    handleShotCapture(payload).then(res=>send({shotCapture:{reqId,...res}}))
     return
    }
    if(msg.maistro){
